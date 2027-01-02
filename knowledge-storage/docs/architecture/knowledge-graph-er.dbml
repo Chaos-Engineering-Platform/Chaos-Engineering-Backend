@@ -1,0 +1,236 @@
+
+Project Sofyengine_Knowledge_Graph {
+  database_type: 'PostgreSQL'
+  Note: 'Canonical knowledge graph with shared identity, environment-specific observations and historical revisions'
+}
+
+// ==========================================
+// 1. CANONICAL GRAPH ENTITIES
+// ==========================================
+
+Table graph.graph_nodes {
+  id uuid [pk]
+  node_type varchar(50) [not null]
+  name varchar(255) [not null]
+  description text
+  properties jsonb
+  is_resolved boolean [not null, default: true]
+  is_deleted boolean [not null, default: false]
+  created_at timestamptz [not null]
+  updated_at timestamptz [not null]
+}
+
+// Maps external identifiers to canonical nodes.
+
+Table graph.graph_node_identifiers {
+  id uuid [pk]
+  node_id uuid [not null]
+  source_system varchar(100) [not null]
+  source_identifier varchar(255) [not null]
+  created_at timestamptz [not null]
+
+  indexes {
+    (source_system, source_identifier) [unique]
+    node_id
+  }
+}
+
+// ==========================================
+// 2. GRAPH RELATIONSHIPS
+// ==========================================
+
+Table graph.graph_relationships {
+  id uuid [pk]
+  source_node_id uuid [not null]
+  target_node_id uuid [not null]
+  relationship_type varchar(100) [not null]
+  properties jsonb
+  is_deleted boolean [not null, default: false]
+  created_at timestamptz [not null]
+  updated_at timestamptz [not null]
+
+  indexes {
+    source_node_id
+    target_node_id
+    relationship_type
+  }
+}
+
+// ==========================================
+// 3. GRAPH REVISIONS
+// ==========================================
+
+// Revisions are scoped to an environment.
+// Revision numbers are unique within an environment.
+
+Table graph.graph_revisions {
+  id uuid [pk]
+  environment_id uuid [not null]
+  revision_number bigint [not null]
+  description text
+  created_at timestamptz [not null]
+
+  indexes {
+    (environment_id, revision_number) [unique]
+  }
+}
+
+// Records entities changed in each revision.
+
+Table graph.graph_revision_changes {
+  id uuid [pk]
+  revision_id uuid [not null]
+  entity_type varchar(50) [not null]
+  entity_id uuid [not null]
+  operation varchar(20) [not null]
+  created_at timestamptz [not null]
+
+  indexes {
+    (revision_id, entity_type, entity_id) [unique]
+  }
+}
+
+// Historical node state.
+
+Table graph.graph_node_versions {
+  id uuid [pk]
+  node_id uuid [not null]
+  revision_id uuid [not null]
+  operation varchar(20) [not null]
+  node_data jsonb [not null]
+  created_at timestamptz [not null]
+
+  indexes {
+    (node_id, revision_id) [unique]
+    revision_id
+  }
+}
+
+// Historical relationship state.
+
+Table graph.graph_relationship_versions {
+  id uuid [pk]
+  relationship_id uuid [not null]
+  revision_id uuid [not null]
+  operation varchar(20) [not null]
+  relationship_data jsonb [not null]
+  created_at timestamptz [not null]
+
+  indexes {
+    (relationship_id, revision_id) [unique]
+    revision_id
+  }
+}
+
+// ==========================================
+// 4. ENVIRONMENT-SPECIFIC OBSERVATIONS
+// ==========================================
+
+Table graph.graph_node_observations {
+  id uuid [pk]
+  node_id uuid [not null]
+  environment_id uuid [not null]
+  observed_status varchar(50)
+  observed_properties jsonb
+  observed_at timestamptz [not null]
+  created_at timestamptz [not null]
+
+  indexes {
+    node_id
+    environment_id
+    observed_at
+  }
+}
+
+Table graph.graph_relationship_observations {
+  id uuid [pk]
+  relationship_id uuid [not null]
+  environment_id uuid [not null]
+  observed_status varchar(50)
+  observed_properties jsonb
+  observed_at timestamptz [not null]
+  created_at timestamptz [not null]
+
+  indexes {
+    relationship_id
+    environment_id
+    observed_at
+  }
+}
+
+// ==========================================
+// 5. PROVENANCE
+// ==========================================
+
+Table graph.graph_provenance {
+  id uuid [pk]
+  source_type varchar(100) [not null]
+  source_reference varchar(500)
+  source_metadata jsonb
+  observed_at timestamptz
+  created_at timestamptz [not null]
+}
+
+// Evidence associated with a node in a revision.
+
+Table graph.graph_node_provenance {
+  node_id uuid [not null]
+  provenance_id uuid [not null]
+  revision_id uuid [not null]
+
+  indexes {
+    (node_id, provenance_id, revision_id) [pk]
+  }
+}
+
+// Evidence associated with a relationship in a revision.
+
+Table graph.graph_relationship_provenance {
+  relationship_id uuid [not null]
+  provenance_id uuid [not null]
+  revision_id uuid [not null]
+
+  indexes {
+    (relationship_id, provenance_id, revision_id) [pk]
+  }
+}
+
+// ==========================================
+// 6. FOREIGN KEY RELATIONSHIPS
+// ==========================================
+
+// Canonical graph
+
+Ref: graph.graph_node_identifiers.node_id > graph.graph_nodes.id
+
+Ref: graph.graph_relationships.source_node_id > graph.graph_nodes.id
+Ref: graph.graph_relationships.target_node_id > graph.graph_nodes.id
+
+// Revision history
+
+
+Ref: graph.graph_revision_changes.revision_id > graph.graph_revisions.id
+
+Ref: graph.graph_node_versions.node_id > graph.graph_nodes.id
+Ref: graph.graph_node_versions.revision_id > graph.graph_revisions.id
+
+Ref: graph.graph_relationship_versions.relationship_id > graph.graph_relationships.id
+Ref: graph.graph_relationship_versions.revision_id > graph.graph_revisions.id
+
+// Environment observations
+
+Ref: graph.graph_node_observations.node_id > graph.graph_nodes.id
+
+
+Ref: graph.graph_relationship_observations.relationship_id > graph.graph_relationships.id
+
+
+// Provenance
+
+Ref: graph.graph_node_provenance.node_id > graph.graph_nodes.id
+Ref: graph.graph_node_provenance.provenance_id > graph.graph_provenance.id
+Ref: graph.graph_node_provenance.revision_id > graph.graph_revisions.id
+
+Ref: graph.graph_relationship_provenance.relationship_id > graph.graph_relationships.id
+Ref: graph.graph_relationship_provenance.provenance_id > graph.graph_provenance.id
+Ref: graph.graph_relationship_provenance.revision_id > graph.graph_revisions.id
