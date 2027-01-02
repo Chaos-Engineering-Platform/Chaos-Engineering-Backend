@@ -3,8 +3,8 @@
 // SOFYENGINE
 // KNOWLEDGE AND STORAGE LAYER
 // PostgreSQL Database Design
-// Version: 2.1
-// 7 Schemas | 27 Tables
+// Version: 2.2
+// 7 Schemas | 30 Tables
 // ============================================================
 
 
@@ -55,22 +55,59 @@ Table platform.environments {
 // 2. KNOWLEDGE GRAPH
 // ============================================================
 
-// Stable identity of application components.
+// Canonical identity of graph entities, shared across environments.
+// Environment-specific state is stored in graph.node_observations.
 
 Table graph.nodes {
   id uuid [pk]
-  environment_id uuid [not null]
-  external_id varchar(255)
+  created_at timestamptz [not null]
+  updated_at timestamptz
+}
+
+
+// Maps one canonical node to identifiers from external systems.
+// The same logical entity may have multiple source identifiers.
+
+Table graph.node_identifiers {
+  id uuid [pk]
+  node_id uuid [not null]
+  source_system varchar(100) [not null]
+  source_identifier varchar(255) [not null]
   created_at timestamptz [not null]
 
   indexes {
-    (environment_id, external_id) [unique]
-    (id, environment_id) [unique]
+    (source_system, source_identifier) [unique]
+    node_id
   }
 }
 
 
-// Immutable topology revisions.
+// Environment-specific observations of a shared canonical node.
+
+Table graph.node_observations {
+  id uuid [pk]
+  node_id uuid [not null]
+  environment_id uuid [not null]
+
+  observed_status varchar(50)
+  observed_properties jsonb
+
+  first_seen timestamptz
+  last_seen timestamptz
+  observed_at timestamptz [not null]
+  created_at timestamptz [not null]
+
+  indexes {
+    node_id
+    environment_id
+    observed_at
+    (node_id, environment_id, observed_at)
+  }
+}
+
+
+// Immutable, environment-scoped topology revisions.
+// Each revision captures the node and edge state for one environment.
 
 Table graph.graph_revisions {
   id uuid [pk]
@@ -90,6 +127,7 @@ Table graph.graph_revisions {
 
 
 // Historical node properties for each revision.
+// A canonical node may appear in revisions from multiple environments.
 
 Table graph.revision_nodes {
   revision_id uuid [not null]
@@ -114,7 +152,8 @@ Table graph.revision_nodes {
 }
 
 
-// Dependency relationships.
+// Dependency relationships captured in an environment-specific revision.
+// Edge records are revision-scoped, preserving relationship history.
 
 Table graph.edges {
   id uuid [pk]
@@ -140,6 +179,26 @@ Table graph.edges {
     (revision_id, target_node_id)
     (revision_id, relationship_type)
     (id, revision_id, environment_id) [unique]
+  }
+}
+
+
+// Environment-specific observations of a revision-scoped graph edge.
+
+Table graph.edge_observations {
+  id uuid [pk]
+  edge_id uuid [not null]
+  environment_id uuid [not null]
+
+  observed_status varchar(50)
+  observed_properties jsonb
+  observed_at timestamptz [not null]
+  created_at timestamptz [not null]
+
+  indexes {
+    edge_id
+    environment_id
+    observed_at
   }
 }
 
@@ -653,7 +712,11 @@ Ref: platform.environments.project_id > platform.projects.id
 
 // GRAPH
 
-Ref: graph.nodes.environment_id > platform.environments.id
+Ref: graph.node_identifiers.node_id > graph.nodes.id
+
+Ref: graph.node_observations.node_id > graph.nodes.id
+
+Ref: graph.node_observations.environment_id > platform.environments.id
 
 Ref: graph.graph_revisions.environment_id > platform.environments.id
 
@@ -668,6 +731,10 @@ Ref: graph.edges.revision_id > graph.graph_revisions.id
 Ref: graph.edges.source_node_id > graph.nodes.id
 
 Ref: graph.edges.target_node_id > graph.nodes.id
+
+Ref: graph.edge_observations.edge_id > graph.edges.id
+
+Ref: graph.edge_observations.environment_id > platform.environments.id
 
 Ref: graph.evidence_sources.revision_id > graph.graph_revisions.id
 
