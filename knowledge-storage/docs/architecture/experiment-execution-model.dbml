@@ -1,0 +1,871 @@
+
+// ============================================================
+// SOFYENGINE
+// KNOWLEDGE AND STORAGE LAYER
+// PostgreSQL Database Design
+// Version: 2.2
+// 7 Schemas | 30 Tables
+// ============================================================
+
+
+// ============================================================
+// 1. PLATFORM MANAGEMENT
+// ============================================================
+
+Table platform.users {
+  id uuid [pk]
+  name varchar(255) [not null]
+  email varchar(255) [not null, unique]
+  role varchar(50) [not null]
+  created_at timestamptz [not null]
+  updated_at timestamptz
+}
+
+Table platform.projects {
+  id uuid [pk]
+  name varchar(255) [not null]
+  description text
+  owner_id uuid [not null]
+  created_at timestamptz [not null]
+  updated_at timestamptz
+
+  indexes {
+    (id, owner_id) [unique]
+  }
+}
+
+Table platform.environments {
+  id uuid [pk]
+  project_id uuid [not null]
+  name varchar(255) [not null]
+  environment_type varchar(50) [not null]
+  status varchar(50) [not null]
+  description text
+  created_at timestamptz [not null]
+  updated_at timestamptz
+
+  indexes {
+    (project_id, name) [unique]
+    (id, project_id) [unique]
+  }
+}
+
+
+// ============================================================
+// 2. KNOWLEDGE GRAPH
+// ============================================================
+
+// Canonical identity of graph entities, shared across environments.
+// Environment-specific state is stored in graph.node_observations.
+
+Table graph.nodes {
+  id uuid [pk]
+  created_at timestamptz [not null]
+  updated_at timestamptz
+}
+
+
+// Maps one canonical node to identifiers from external systems.
+// The same logical entity may have multiple source identifiers.
+
+Table graph.node_identifiers {
+  id uuid [pk]
+  node_id uuid [not null]
+  source_system varchar(100) [not null]
+  source_identifier varchar(255) [not null]
+  created_at timestamptz [not null]
+
+  indexes {
+    (source_system, source_identifier) [unique]
+    node_id
+  }
+}
+
+
+// Environment-specific observations of a shared canonical node.
+
+Table graph.node_observations {
+  id uuid [pk]
+  node_id uuid [not null]
+  environment_id uuid [not null]
+
+  observed_status varchar(50)
+  observed_properties jsonb
+
+  first_seen timestamptz
+  last_seen timestamptz
+  observed_at timestamptz [not null]
+  created_at timestamptz [not null]
+
+  indexes {
+    node_id
+    environment_id
+    observed_at
+    (node_id, environment_id, observed_at)
+  }
+}
+
+
+// Immutable, environment-scoped topology revisions.
+// Each revision captures the node and edge state for one environment.
+
+Table graph.graph_revisions {
+  id uuid [pk]
+  environment_id uuid [not null]
+  revision_number int [not null]
+  source_collection_id varchar(255)
+  snapshot_hash varchar(128)
+  change_summary text
+  created_by uuid
+  created_at timestamptz [not null]
+
+  indexes {
+    (environment_id, revision_number) [unique]
+    (id, environment_id) [unique]
+  }
+}
+
+
+// Historical node properties for each revision.
+// A canonical node may appear in revisions from multiple environments.
+
+Table graph.revision_nodes {
+  revision_id uuid [not null]
+  node_id uuid [not null]
+  environment_id uuid [not null]
+
+  name varchar(255) [not null]
+  node_type varchar(100) [not null]
+  technology varchar(100)
+  endpoint varchar(500)
+  identity_status varchar(50) [not null]
+
+  metadata jsonb
+  first_seen timestamptz
+  last_seen timestamptz
+
+  indexes {
+    (revision_id, node_id) [pk]
+    (revision_id, node_id, environment_id) [unique]
+    (revision_id, node_type)
+  }
+}
+
+
+// Dependency relationships captured in an environment-specific revision.
+// Edge records are revision-scoped, preserving relationship history.
+
+Table graph.edges {
+  id uuid [pk]
+
+  revision_id uuid [not null]
+  environment_id uuid [not null]
+
+  source_node_id uuid [not null]
+  target_node_id uuid [not null]
+
+  relationship_type varchar(100) [not null]
+  relationship_status varchar(50) [not null]
+
+  evidence_type varchar(100)
+  confidence decimal(4,3)
+
+  metadata jsonb
+  observed_at timestamptz
+  created_at timestamptz [not null]
+
+  indexes {
+    (revision_id, source_node_id)
+    (revision_id, target_node_id)
+    (revision_id, relationship_type)
+    (id, revision_id, environment_id) [unique]
+  }
+}
+
+
+// Environment-specific observations of a revision-scoped graph edge.
+
+Table graph.edge_observations {
+  id uuid [pk]
+  edge_id uuid [not null]
+  environment_id uuid [not null]
+
+  observed_status varchar(50)
+  observed_properties jsonb
+  observed_at timestamptz [not null]
+  created_at timestamptz [not null]
+
+  indexes {
+    edge_id
+    environment_id
+    observed_at
+  }
+}
+
+
+// Evidence supporting graph entities and relationships.
+
+Table graph.evidence_sources {
+  id uuid [pk]
+
+  environment_id uuid [not null]
+  revision_id uuid [not null]
+
+  node_id uuid
+  edge_id uuid
+
+  source_type varchar(100) [not null]
+  source_reference jsonb [not null]
+
+  collection_id varchar(255)
+  observed_at timestamptz [not null]
+  confidence decimal(4,3)
+
+  created_at timestamptz [not null]
+
+  indexes {
+    node_id
+    edge_id
+    revision_id
+    source_type
+    observed_at
+  }
+}
+
+
+// ============================================================
+// 3. EXPERIMENT MANAGEMENT
+// ============================================================
+
+
+// Logical experiment identity.
+
+Table experiments.experiments {
+  id uuid [pk]
+  project_id uuid [not null]
+
+  name varchar(255) [not null]
+  description text
+  lifecycle_status varchar(30) [not null, default: 'DRAFT']
+
+  created_by uuid [not null]
+  owner_id uuid [not null]
+
+  created_at timestamptz [not null]
+  updated_at timestamptz
+  archived_at timestamptz
+
+  indexes {
+    (id, project_id) [unique]
+    (project_id, lifecycle_status)
+    owner_id
+  }
+}
+
+
+// Immutable experiment configurations. A change creates a new revision.
+
+Table experiments.experiment_revisions {
+  id uuid [pk]
+
+  experiment_id uuid [not null]
+  parent_revision_id uuid
+  project_id uuid [not null]
+  environment_id uuid [not null]
+
+  revision_number int [not null]
+  graph_revision_id uuid [not null]
+
+  definition jsonb [not null]
+  definition_hash varchar(128) [not null]
+
+  created_by uuid [not null]
+  created_at timestamptz [not null]
+
+  indexes {
+    (experiment_id, revision_number) [unique]
+    (id, environment_id) [unique]
+    (id, graph_revision_id, environment_id) [unique]
+    (id, experiment_id) [unique]
+    definition_hash
+    parent_revision_id
+  }
+}
+
+
+// Explicit experiment targets, frozen against the graph revision used by this experiment revision.
+
+Table experiments.experiment_targets {
+  id uuid [pk]
+
+  experiment_revision_id uuid [not null]
+  graph_revision_id uuid [not null]
+  environment_id uuid [not null]
+
+  node_id uuid [not null]
+
+  target_role varchar(50) [not null]
+  target_configuration jsonb
+
+  created_at timestamptz [not null]
+
+  indexes {
+    (experiment_revision_id, node_id) [unique]
+    (experiment_revision_id, environment_id)
+  }
+}
+
+
+// Append-only approval decisions. Multiple approvers/decisions can be retained for one revision.
+
+Table experiments.approvals {
+  id uuid [pk]
+
+  experiment_revision_id uuid [not null]
+  approval_request_id uuid [not null]
+
+  approved_by uuid [not null]
+  approver_role varchar(100)
+  decision varchar(30) [not null]
+  reason text
+
+  approved_definition_hash varchar(128) [not null]
+  policy_version varchar(100)
+  decided_at timestamptz [not null]
+  created_at timestamptz [not null]
+
+  indexes {
+    experiment_revision_id
+    approval_request_id
+    approved_by
+    (id, experiment_revision_id) [unique]
+  }
+}
+
+
+// One row per execution attempt. The same immutable revision may have concurrent runs.
+
+Table experiments.runs {
+  id uuid [pk]
+
+  experiment_revision_id uuid [not null]
+  approval_id uuid [not null]
+  environment_id uuid [not null]
+
+  status varchar(30) [not null]
+  recovery_status varchar(30) [not null, default: 'NOT_STARTED']
+  requested_by uuid [not null]
+
+  correlation_id varchar(128) [not null]
+  idempotency_key varchar(128)
+  execution_engine_run_id varchar(255)
+
+  started_at timestamptz
+  ended_at timestamptz
+  deadline_at timestamptz
+  termination_reason text
+  error_code varchar(100)
+  error_message text
+
+  baseline_started_at timestamptz
+  baseline_ended_at timestamptz
+  fault_started_at timestamptz
+  fault_ended_at timestamptz
+  recovery_started_at timestamptz
+  recovery_ended_at timestamptz
+
+  created_at timestamptz [not null]
+  updated_at timestamptz
+
+  indexes {
+    experiment_revision_id
+    approval_id
+    environment_id
+    status
+    started_at
+    correlation_id
+    idempotency_key [unique]
+    (id, environment_id) [unique]
+    (approval_id, experiment_revision_id)
+  }
+}
+
+
+// Append-only timeline of state changes, tool actions, errors and execution observations.
+
+Table experiments.run_events {
+  id uuid [pk]
+
+  run_id uuid [not null]
+  sequence_number bigint [not null]
+  event_type varchar(100) [not null]
+  source_engine varchar(30) [not null]
+  event_time timestamptz [not null]
+  correlation_id varchar(128) [not null]
+
+  payload jsonb [not null]
+  created_at timestamptz [not null]
+
+  indexes {
+    (run_id, sequence_number) [unique]
+    run_id
+    event_type
+    source_engine
+    event_time
+    correlation_id
+  }
+}
+
+
+// ============================================================
+// 4. TELEMETRY AND EVIDENCE CORRELATION
+// ============================================================
+
+
+// Baseline, impact and recovery observation periods.
+
+Table telemetry.observation_windows {
+  id uuid [pk]
+
+  run_id uuid [not null]
+
+  window_type varchar(30) [not null]
+
+  start_time timestamptz [not null]
+  end_time timestamptz [not null]
+
+  created_at timestamptz [not null]
+
+  indexes {
+    (run_id, window_type) [unique]
+    start_time
+    end_time
+  }
+}
+
+
+// References to external telemetry evidence.
+
+Table telemetry.evidence_references {
+  id uuid [pk]
+
+  run_id uuid [not null]
+  environment_id uuid [not null]
+
+  graph_revision_id uuid
+  node_id uuid
+
+  evidence_type varchar(30) [not null]
+  storage_backend varchar(50) [not null]
+
+  external_reference varchar(1000) [not null]
+
+  trace_id varchar(64)
+  span_id varchar(32)
+
+  observed_at timestamptz
+  start_time timestamptz
+  end_time timestamptz
+
+  metadata jsonb
+
+  created_at timestamptz [not null]
+
+  indexes {
+    run_id
+    environment_id
+    node_id
+    graph_revision_id
+    evidence_type
+    trace_id
+    observed_at
+  }
+}
+
+
+// Metric definitions and measurement metadata.
+
+Table telemetry.metric_definitions {
+  id uuid [pk]
+
+  metric_name varchar(255) [not null]
+  display_name varchar(255) [not null]
+
+  description text
+
+  unit varchar(50) [not null]
+  metric_type varchar(50) [not null]
+  aggregation varchar(50)
+
+  source_backend varchar(50) [not null]
+
+  query_definition jsonb
+
+  created_at timestamptz [not null]
+
+  indexes {
+    (metric_name, source_backend) [unique]
+  }
+}
+
+
+// ============================================================
+// 5. KNOWLEDGE BASE
+// ============================================================
+
+
+// Known infrastructure failure scenarios.
+
+Table knowledge.failure_modes {
+  id uuid [pk]
+
+  name varchar(255) [not null, unique]
+  category varchar(100) [not null]
+
+  description text
+  default_severity varchar(50)
+
+  metadata jsonb
+
+  created_at timestamptz [not null]
+  updated_at timestamptz
+}
+
+
+// Distributed system resilience patterns.
+
+Table knowledge.resilience_patterns {
+  id uuid [pk]
+
+  name varchar(255) [not null, unique]
+  description text
+
+  category varchar(100)
+  metadata jsonb
+
+  created_at timestamptz [not null]
+}
+
+
+// Monitoring and validation probes.
+
+Table knowledge.probes {
+  id uuid [pk]
+
+  name varchar(255) [not null]
+  probe_type varchar(100) [not null]
+
+  description text
+
+  configuration_schema jsonb
+  expected_signal varchar(255)
+
+  created_at timestamptz [not null]
+}
+
+
+// Reusable experiment templates.
+
+Table knowledge.experiment_templates {
+  id uuid [pk]
+
+  name varchar(255) [not null]
+  description text
+
+  failure_mode_id uuid [not null]
+
+  definition jsonb [not null]
+
+  version int [not null]
+  is_active boolean [not null]
+
+  created_at timestamptz [not null]
+  updated_at timestamptz
+
+  indexes {
+    (name, version) [unique]
+  }
+}
+
+
+// Many-to-many: templates and probes.
+
+Table knowledge.template_probes {
+  template_id uuid [not null]
+  probe_id uuid [not null]
+
+  is_required boolean [not null]
+  configuration jsonb
+
+  indexes {
+    (template_id, probe_id) [pk]
+  }
+}
+
+
+// Many-to-many: resilience patterns and probes.
+
+Table knowledge.pattern_probes {
+  pattern_id uuid [not null]
+  probe_id uuid [not null]
+
+  indexes {
+    (pattern_id, probe_id) [pk]
+  }
+}
+
+
+// ============================================================
+// 6. ARTIFACT STORAGE
+// ============================================================
+
+
+// Reports, snapshots and other experiment artifacts.
+
+Table artifacts.artifact_metadata {
+  id uuid [pk]
+
+  run_id uuid [not null]
+
+  artifact_type varchar(100) [not null]
+  file_name varchar(500) [not null]
+
+  content_type varchar(150)
+
+  storage_provider varchar(50) [not null]
+  storage_key varchar(1000) [not null]
+
+  checksum varchar(128) [not null]
+  size_bytes bigint
+
+  created_at timestamptz [not null]
+
+  indexes {
+    run_id
+    artifact_type
+    checksum
+    storage_key [unique]
+  }
+}
+
+
+// Versioned artifact records.
+
+Table artifacts.artifact_versions {
+  id uuid [pk]
+
+  artifact_id uuid [not null]
+
+  version_number int [not null]
+
+  storage_key varchar(1000) [not null]
+  checksum varchar(128) [not null]
+
+  size_bytes bigint
+
+  created_at timestamptz [not null]
+
+  indexes {
+    (artifact_id, version_number) [unique]
+    storage_key [unique]
+  }
+}
+
+
+// ============================================================
+// 7. AUDIT STORAGE
+// ============================================================
+
+
+// Append-only activity records.
+
+Table audit.audit_events {
+  id uuid [pk]
+
+  actor_id uuid
+  environment_id uuid
+
+  action varchar(150) [not null]
+
+  resource_type varchar(100) [not null]
+  resource_id uuid
+  revision_id uuid
+
+  event_payload jsonb
+
+  event_version int [not null]
+  request_id varchar(255)
+  source_component varchar(100)
+
+  previous_hash varchar(128)
+  event_hash varchar(128) [not null]
+
+  created_at timestamptz [not null]
+
+  indexes {
+    actor_id
+    environment_id
+    resource_type
+    resource_id
+    created_at
+    request_id
+  }
+}
+
+
+// Periodic integrity checkpoints.
+
+Table audit.audit_checkpoints {
+  id uuid [pk]
+
+  last_event_id uuid [not null]
+  last_event_hash varchar(128) [not null]
+
+  checkpoint_hash varchar(128) [not null]
+
+  created_at timestamptz [not null]
+}
+
+
+// ============================================================
+// FOREIGN KEY RELATIONSHIPS
+// All references use standard single-column DBML syntax.
+// ============================================================
+
+
+// PLATFORM
+
+Ref: platform.projects.owner_id > platform.users.id
+
+Ref: platform.environments.project_id > platform.projects.id
+
+
+// GRAPH
+
+Ref: graph.node_identifiers.node_id > graph.nodes.id
+
+Ref: graph.node_observations.node_id > graph.nodes.id
+
+Ref: graph.node_observations.environment_id > platform.environments.id
+
+Ref: graph.graph_revisions.environment_id > platform.environments.id
+
+Ref: graph.graph_revisions.created_by > platform.users.id
+
+Ref: graph.revision_nodes.revision_id > graph.graph_revisions.id
+
+Ref: graph.revision_nodes.node_id > graph.nodes.id
+
+Ref: graph.edges.revision_id > graph.graph_revisions.id
+
+Ref: graph.edges.source_node_id > graph.nodes.id
+
+Ref: graph.edges.target_node_id > graph.nodes.id
+
+Ref: graph.edge_observations.edge_id > graph.edges.id
+
+Ref: graph.edge_observations.environment_id > platform.environments.id
+
+Ref: graph.evidence_sources.revision_id > graph.graph_revisions.id
+
+Ref: graph.evidence_sources.environment_id > platform.environments.id
+
+Ref: graph.evidence_sources.node_id > graph.nodes.id
+
+Ref: graph.evidence_sources.edge_id > graph.edges.id
+
+
+// EXPERIMENTS
+
+Ref: experiments.experiments.project_id > platform.projects.id
+
+Ref: experiments.experiments.created_by > platform.users.id
+
+Ref: experiments.experiments.owner_id > platform.users.id
+
+Ref: experiments.experiment_revisions.experiment_id > experiments.experiments.id
+
+Ref: experiments.experiment_revisions.parent_revision_id > experiments.experiment_revisions.id
+
+Ref: experiments.experiment_revisions.project_id > platform.projects.id
+
+Ref: experiments.experiment_revisions.environment_id > platform.environments.id
+
+Ref: experiments.experiment_revisions.graph_revision_id > graph.graph_revisions.id
+
+Ref: experiments.experiment_revisions.created_by > platform.users.id
+
+Ref: experiments.experiment_targets.experiment_revision_id > experiments.experiment_revisions.id
+
+Ref: experiments.experiment_targets.graph_revision_id > graph.graph_revisions.id
+
+Ref: experiments.experiment_targets.environment_id > platform.environments.id
+
+Ref: experiments.experiment_targets.node_id > graph.nodes.id
+
+Ref: experiments.experiment_targets.(experiment_revision_id, graph_revision_id, environment_id) > experiments.experiment_revisions.(id, graph_revision_id, environment_id)
+
+Ref: experiments.approvals.experiment_revision_id > experiments.experiment_revisions.id
+
+Ref: experiments.approvals.approved_by > platform.users.id
+
+Ref: experiments.runs.approval_id > experiments.approvals.id
+
+Ref: experiments.runs.requested_by > platform.users.id
+
+Ref: experiments.runs.(approval_id, experiment_revision_id) > experiments.approvals.(id, experiment_revision_id)
+
+Ref: experiments.runs.(experiment_revision_id, environment_id) > experiments.experiment_revisions.(id, environment_id)
+
+Ref: experiments.runs.experiment_revision_id > experiments.experiment_revisions.id
+
+Ref: experiments.runs.environment_id > platform.environments.id
+
+Ref: experiments.run_events.run_id > experiments.runs.id
+
+
+// TELEMETRY
+
+Ref: telemetry.observation_windows.run_id > experiments.runs.id
+
+Ref: telemetry.evidence_references.run_id > experiments.runs.id
+
+Ref: telemetry.evidence_references.environment_id > platform.environments.id
+
+Ref: telemetry.evidence_references.graph_revision_id > graph.graph_revisions.id
+
+Ref: telemetry.evidence_references.node_id > graph.nodes.id
+
+
+// KNOWLEDGE BASE
+
+Ref: knowledge.experiment_templates.failure_mode_id > knowledge.failure_modes.id
+
+Ref: knowledge.template_probes.template_id > knowledge.experiment_templates.id
+
+Ref: knowledge.template_probes.probe_id > knowledge.probes.id
+
+Ref: knowledge.pattern_probes.pattern_id > knowledge.resilience_patterns.id
+
+Ref: knowledge.pattern_probes.probe_id > knowledge.probes.id
+
+
+// ARTIFACTS
+
+Ref: artifacts.artifact_metadata.run_id > experiments.runs.id
+
+Ref: artifacts.artifact_versions.artifact_id > artifacts.artifact_metadata.id
+
+
+// AUDIT
+
+Ref: audit.audit_events.actor_id > platform.users.id
+
+Ref: audit.audit_events.environment_id > platform.environments.id
+
+Ref: audit.audit_checkpoints.last_event_id > audit.audit_events.id
+
+
+// ============================================================
+// END OF SOFYENGINE KNOWLEDGE AND STORAGE DBML
+// ============================================================
